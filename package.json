@@ -1,0 +1,23 @@
+{
+  "name": "study-sprint-agent",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Autonomous AI study sprint planner using Gemini function calling, Google Search grounding, deterministic scheduling, and RFC 5545 ICS export.",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test tests",
+    "check": "node --check src/server.js src/config.js src/logger.js src/validation.js src/session.js src/geminiClient.js src/prompts.js src/agent.js src/tools/searchTopic.js src/tools/saveNotes.js src/tools/generateSchedule.js src/tools/exportIcs.js public/app.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "dependencies": {
+    "@google/genai": "^1.0.0",
+    "express": "^5.1.0",
+    "express-rate-limit": "^7.5.0",
+    "helmet": "^8.1.0",
+    "zod": "^3.24.0"
+  }
+}
