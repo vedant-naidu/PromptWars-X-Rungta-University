@@ -1,10 +1,48 @@
-import { FunctionCallingConfigMode, GoogleGenAI } from '@google/genai';
+import { FunctionCallingConfigMode, GoogleGenAI, ThinkingLevel } from '@google/genai';
 
 export const GEMINI_CALL_TIMEOUT_MS = 20_000;
 export const GEMINI_RETRY_DELAY_MS = 1_000;
 export const GEMINI_MAX_RETRIES = 1;
 
 const UNSUPPORTED_MODEL_PATTERNS = [/embedding/i, /imagen/i, /veo/i, /\baqa\b/i, /^gemma-/i];
+const MAX_DIAGNOSTIC_MESSAGE_LENGTH = 240;
+
+/**
+ * Redact API keys, bearer tokens, and query-string keys from diagnostic error text.
+ * @param {unknown} raw
+ * @param {string} [apiKey]
+ * @returns {string}
+ */
+export function sanitizeUpstreamErrorMessage(raw, apiKey = '') {
+  let msg = '';
+  if (typeof raw === 'string') {
+    msg = raw;
+  } else if (raw && typeof raw === 'object' && typeof /** @type {any} */ (raw).message === 'string') {
+    msg = /** @type {any} */ (raw).message;
+  } else {
+    msg = 'Upstream AI request failed.';
+  }
+
+  if (apiKey) {
+    msg = msg.split(apiKey).join('[REDACTED]');
+  }
+
+  msg = msg
+    .replace(/AIza[0-9A-Za-z_-]{10,}/g, '[REDACTED]')
+    .replace(/AQ\.[0-9A-Za-z._-]{10,}/g, '[REDACTED]')
+    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [REDACTED]')
+    .replace(/([?&]key=)[^&\s]+/gi, '$1[REDACTED]')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!msg) {
+    return 'Upstream AI request failed.';
+  }
+  if (msg.length > MAX_DIAGNOSTIC_MESSAGE_LENGTH) {
+    return `${msg.slice(0, MAX_DIAGNOSTIC_MESSAGE_LENGTH - 3).trimEnd()}...`;
+  }
+  return msg;
+}
 
 /**
  * Sanitized upstream error that never leaks API keys, headers, or raw response bodies.
@@ -12,7 +50,14 @@ const UNSUPPORTED_MODEL_PATTERNS = [/embedding/i, /imagen/i, /veo/i, /\baqa\b/i,
 export class GeminiUpstreamError extends Error {
   /**
    * @param {string} message
-   * @param {{ code?: string, status?: number | null, isTimeout?: boolean }} [options]
+   * @param {{
+   *   code?: string,
+   *   status?: number | null,
+   *   isTimeout?: boolean,
+   *   operation?: string,
+   *   model?: string,
+   *   upstreamMessage?: string
+   * }} [options]
    */
   constructor(message, options = {}) {
     super(message);
@@ -20,6 +65,9 @@ export class GeminiUpstreamError extends Error {
     this.code = options.code || 'UPSTREAM_ERROR';
     this.status = options.status ?? null;
     this.isTimeout = Boolean(options.isTimeout);
+    this.operation = options.operation || 'geminiRequest';
+    this.model = options.model || '';
+    this.upstreamMessage = options.upstreamMessage || '';
   }
 }
 
@@ -138,9 +186,13 @@ export function createGeminiClient(config, deps = {}) {
   }
 
   const model = assertSupportedGeminiModel(config.geminiModel);
+  const apiKey = typeof config.geminiApiKey === 'string' ? config.geminiApiKey : '';
   const timeoutMs = deps.timeoutMs ?? GEMINI_CALL_TIMEOUT_MS;
   const retryDelayMs = deps.retryDelayMs ?? GEMINI_RETRY_DELAY_MS;
   const sleep = deps.sleep ?? defaultSleep;
+  const thinkingConfig = /^gemini-3/i.test(model)
+    ? { thinkingLevel: ThinkingLevel.LOW }
+    : undefined;
 
   const sdkClient =
     deps.sdkClient ??
@@ -151,10 +203,11 @@ export function createGeminiClient(config, deps = {}) {
   /**
    * Execute one SDK generateContent call with a strict per-call timeout and single retry.
    * @param {(signal: AbortSignal) => Promise<any>} invokeFn
-   * @param {AbortSignal} [externalSignal]
+   * @param {AbortSignal | undefined} externalSignal
+   * @param {string} operation
    * @returns {Promise<any>}
    */
-  async function callWithTimeoutAndRetry(invokeFn, externalSignal) {
+  async function callWithTimeoutAndRetry(invokeFn, externalSignal, operation = 'geminiRequest') {
     let lastTimedOut = false;
 
     for (let attempt = 0; attempt <= GEMINI_MAX_RETRIES; attempt += 1) {
@@ -162,6 +215,9 @@ export function createGeminiClient(config, deps = {}) {
         throw new GeminiUpstreamError('Request timed out.', {
           code: 'REQUEST_TIMEOUT',
           isTimeout: true,
+          operation,
+          model,
+          upstreamMessage: 'Request aborted before upstream call.',
         });
       }
 
@@ -184,6 +240,9 @@ export function createGeminiClient(config, deps = {}) {
             new GeminiUpstreamError('Gemini request timed out.', {
               code: 'UPSTREAM_ERROR',
               isTimeout: true,
+              operation,
+              model,
+              upstreamMessage: `Upstream call exceeded ${timeoutMs} ms timeout.`,
             })
           );
         }, timeoutMs);
@@ -199,6 +258,9 @@ export function createGeminiClient(config, deps = {}) {
           throw new GeminiUpstreamError('Request timed out.', {
             code: 'REQUEST_TIMEOUT',
             isTimeout: true,
+            operation,
+            model,
+            upstreamMessage: 'Parent request aborted or timed out.',
           });
         }
 
@@ -210,10 +272,17 @@ export function createGeminiClient(config, deps = {}) {
         }
 
         const status = getErrorHttpStatus(err);
+        const upstreamMessage =
+          err instanceof GeminiUpstreamError && err.upstreamMessage
+            ? err.upstreamMessage
+            : sanitizeUpstreamErrorMessage(err, apiKey);
         throw new GeminiUpstreamError('Upstream AI request failed.', {
           code: 'UPSTREAM_ERROR',
           status,
           isTimeout: timedOut || lastTimedOut,
+          operation,
+          model,
+          upstreamMessage,
         });
       } finally {
         if (timerId !== null) {
@@ -239,7 +308,8 @@ export function createGeminiClient(config, deps = {}) {
       if (typeof sdkClient.models.get === 'function') {
         const info = await callWithTimeoutAndRetry(
           (signal) => sdkClient.models.get({ model, config: { abortSignal: signal } }),
-          abortSignal
+          abortSignal,
+          'verifyModelSupport'
         );
         const actions = Array.isArray(info?.supportedActions) ? info.supportedActions : null;
         if (actions && !actions.includes('generateContent')) {
@@ -273,12 +343,14 @@ export function createGeminiClient(config, deps = {}) {
                   mode: FunctionCallingConfigMode.AUTO,
                 },
               },
+              ...(thinkingConfig ? { thinkingConfig } : {}),
               temperature: 0.2,
-              maxOutputTokens: 1024,
+              maxOutputTokens: 2048,
               abortSignal: signal,
             },
           }),
-        abortSignal
+        abortSignal,
+        'generateAgentTurn'
       );
     },
 
@@ -295,12 +367,14 @@ export function createGeminiClient(config, deps = {}) {
             contents: prompt,
             config: {
               tools: [{ googleSearch: {} }],
+              ...(thinkingConfig ? { thinkingConfig } : {}),
               temperature: 0.2,
               maxOutputTokens: 700,
               abortSignal: signal,
             },
           }),
-        abortSignal
+        abortSignal,
+        'generateGroundedSearch'
       );
     },
   };

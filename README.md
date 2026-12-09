@@ -127,7 +127,7 @@ Study Sprint Agent demonstrates genuine autonomous agent execution rather than a
    | Variable | Required | Default | Purpose |
    | --- | --- | --- | --- |
    | `GEMINI_API_KEY` | Yes | None | Server-side Google AI Studio API key |
-   | `GEMINI_MODEL` | No | `gemini-2.5-flash` | Gemini model supporting function calling and Search grounding |
+   | `GEMINI_MODEL` | No | `gemini-3.8-flash` | Gemini model supporting function calling and Search grounding |
    | `PORT` | No | `3000` | Local HTTP listening port (unused on Vercel) |
    | `RATE_LIMIT_PER_MIN` | No | `10` | Requests per minute per IP on `POST /api/plan` |
 
@@ -161,7 +161,7 @@ Study Sprint Agent demonstrates genuine autonomous agent execution rather than a
 2. Import the repository at `https://vercel.com/new` (Vercel auto-detects Express via the default export in `src/server.js` and serves `public/` from the CDN).
 3. In **Project Settings → Environment Variables** (Production), add:
    - `GEMINI_API_KEY` (marked sensitive)
-   - `GEMINI_MODEL` (for example `gemini-2.5-flash`)
+   - `GEMINI_MODEL` (for example `gemini-3.8-flash`)
    - Optionally `RATE_LIMIT_PER_MIN` (`10`)
 4. **Redeploy** whenever environment variables are added or changed so the deployment picks up the updated configuration.
 5. Ensure **Deployment Protection** does not require a Vercel login on the Production URL so evaluators can access the app publicly.

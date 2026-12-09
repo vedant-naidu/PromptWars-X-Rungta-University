@@ -6,7 +6,11 @@ import rateLimit from 'express-rate-limit';
 import helmet from 'helmet';
 import { AgentIncompleteError, runAgent } from './agent.js';
 import { loadConfig } from './config.js';
-import { GeminiUpstreamError, createGeminiClient } from './geminiClient.js';
+import {
+  GeminiUpstreamError,
+  createGeminiClient,
+  sanitizeUpstreamErrorMessage,
+} from './geminiClient.js';
 import { logError, logRequest } from './logger.js';
 import { createSession } from './session.js';
 import { getTodayUtcDate, validatePlanRequest } from './validation.js';
@@ -65,7 +69,8 @@ function assertCompletePlanOutputs(session) {
  *   },
  *   requestTimeoutMs?: number,
  *   getTodayUtc?: () => string,
- *   onRequestLog?: (entry: any) => void
+ *   onRequestLog?: (entry: any) => void,
+ *   onErrorLog?: (event: string, meta?: Record<string, unknown>) => void
  * }} [deps]
  * @returns {import('express').Express}
  */
@@ -74,6 +79,7 @@ export function createApp(config = loadConfig(), deps = {}) {
   const requestTimeoutMs = deps.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
   const getTodayUtc = deps.getTodayUtc ?? getTodayUtcDate;
   const writeRequestLog = deps.onRequestLog ?? logRequest;
+  const writeErrorLog = deps.onErrorLog ?? logError;
 
   const geminiClient =
     deps.geminiClient ?? (config.hasApiKey ? createGeminiClient(config) : null);
@@ -105,6 +111,20 @@ export function createApp(config = loadConfig(), deps = {}) {
   if (!config.isVercel) {
     app.use(express.static(PUBLIC_DIR));
   }
+
+  // Ensure GET / always serves index.html even when routed directly to Express on Vercel.
+  app.get('/', (_req, res, next) => {
+    res.sendFile(path.join(PUBLIC_DIR, 'index.html'), (err) => {
+      if (!err) {
+        return;
+      }
+      if (/** @type {any} */ (err).code === 'ENOENT') {
+        next();
+        return;
+      }
+      next(err);
+    });
+  });
 
   app
     .route('/healthz')
@@ -319,7 +339,12 @@ export function createApp(config = loadConfig(), deps = {}) {
           };
 
           if (Buffer.byteLength(JSON.stringify(responseBody), 'utf8') > MAX_RESPONSE_BYTES) {
-            logError('response_size_exceeded', { requestId: meta.requestId });
+            writeErrorLog('response_size_exceeded', {
+              requestId: meta.requestId,
+              requestPath: req.path,
+              requestMethod: req.method,
+              operation: 'serializeResponse',
+            });
             return sendPlanError(
               res,
               500,
@@ -337,6 +362,18 @@ export function createApp(config = loadConfig(), deps = {}) {
           meta.adapted = session.adapted;
 
           if (timedOut || err?.code === 'REQUEST_TIMEOUT') {
+            writeErrorLog('plan_request_timeout', {
+              requestId: meta.requestId,
+              requestPath: req.path,
+              requestMethod: req.method,
+              operation: err?.operation || 'runAgent',
+              upstreamStatus: err?.status ?? null,
+              model: err?.model || config.geminiModel,
+              message: sanitizeUpstreamErrorMessage(
+                err?.upstreamMessage || err?.message || 'Request timed out.',
+                config.geminiApiKey
+              ),
+            });
             return sendPlanError(
               res,
               504,
@@ -346,6 +383,17 @@ export function createApp(config = loadConfig(), deps = {}) {
           }
 
           if (err instanceof AgentIncompleteError || err?.code === 'AGENT_INCOMPLETE') {
+            writeErrorLog('agent_incomplete', {
+              requestId: meta.requestId,
+              requestPath: req.path,
+              requestMethod: req.method,
+              operation: 'runAgent',
+              model: config.geminiModel,
+              message: sanitizeUpstreamErrorMessage(
+                err?.message || 'Agent incomplete.',
+                config.geminiApiKey
+              ),
+            });
             return sendPlanError(
               res,
               502,
@@ -355,6 +403,19 @@ export function createApp(config = loadConfig(), deps = {}) {
           }
 
           if (err instanceof GeminiUpstreamError || err?.code === 'UPSTREAM_ERROR') {
+            writeErrorLog('gemini_upstream_error', {
+              requestId: meta.requestId,
+              requestPath: req.path,
+              requestMethod: req.method,
+              operation: err?.operation || 'geminiRequest',
+              upstreamStatus: err?.status ?? null,
+              isTimeout: Boolean(err?.isTimeout),
+              model: err?.model || config.geminiModel,
+              message: sanitizeUpstreamErrorMessage(
+                err?.upstreamMessage || err?.message || 'Upstream AI request failed.',
+                config.geminiApiKey
+              ),
+            });
             return sendPlanError(
               res,
               502,
@@ -390,15 +451,16 @@ export function createApp(config = loadConfig(), deps = {}) {
   });
 
   // Central error handler: never expose stack traces, API keys, or upstream errors.
-  app.use((err, _req, res, _next) => {
-    const rawMsg = typeof err?.message === 'string' ? err.message : 'Unknown error';
-    const redactedMsg = (config.geminiApiKey
-      ? rawMsg.split(config.geminiApiKey).join('[REDACTED]')
-      : rawMsg
-    ).replace(/AIza[0-9A-Za-z_-]{10,}/g, '[REDACTED]');
+  app.use((err, req, res, _next) => {
+    const redactedMsg = sanitizeUpstreamErrorMessage(err, config.geminiApiKey);
 
-    logError('unhandled_error', {
+    writeErrorLog('unhandled_error', {
       requestId: res.locals.planMeta?.requestId,
+      requestPath: req.path,
+      requestMethod: req.method,
+      operation: 'unhandled',
+      upstreamStatus: err?.status ?? null,
+      model: config.geminiModel,
       name: err?.name || 'Error',
       message: redactedMsg,
     });

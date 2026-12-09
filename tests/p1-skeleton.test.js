@@ -37,7 +37,7 @@ test('P1: loadConfig applies defaults and overrides cleanly', () => {
   const defaults = loadConfig({});
   assert.equal(defaults.hasApiKey, false);
   assert.equal(defaults.geminiApiKey, '');
-  assert.equal(defaults.geminiModel, 'gemini-2.5-flash');
+  assert.equal(defaults.geminiModel, 'gemini-3.8-flash');
   assert.equal(defaults.port, 3000);
   assert.equal(defaults.rateLimitPerMin, 10);
   assert.equal(defaults.isVercel, false);
@@ -161,9 +161,27 @@ test('P1: vercel.json and package.json match Phase 1 constraints', () => {
   );
 
   const vercel = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'vercel.json'), 'utf8'));
+  assert.deepEqual(vercel.rewrites, [{ source: '/', destination: '/index.html' }]);
   const headerMap = new Map(vercel.headers[0].headers.map((h) => [h.key, h.value]));
   assert.match(headerMap.get('Content-Security-Policy') || '', /default-src 'self'/);
   assert.match(headerMap.get('Content-Security-Policy') || '', /frame-ancestors 'none'/);
   assert.equal(headerMap.get('X-Content-Type-Options'), 'nosniff');
   assert.equal(headerMap.get('Referrer-Policy'), 'no-referrer');
+});
+
+test('P1: Vercel mode serves GET / frontend while keeping 404 NOT_FOUND for unknown routes', async () => {
+  const app = createApp(loadConfig({ VERCEL: '1', GEMINI_API_KEY: 'dummy-key' }));
+  const { baseUrl, close } = await startEphemeralServer(app);
+  try {
+    const rootRes = await fetch(`${baseUrl}/`);
+    assert.equal(rootRes.status, 200);
+    const html = await rootRes.text();
+    assert.match(html, /<h1>Study Sprint Agent<\/h1>/);
+
+    const notFoundRes = await fetch(`${baseUrl}/unknown-route`);
+    assert.equal(notFoundRes.status, 404);
+    assert.equal((await notFoundRes.json()).error?.code, 'NOT_FOUND');
+  } finally {
+    await close();
+  }
 });

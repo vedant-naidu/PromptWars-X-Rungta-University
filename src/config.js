@@ -3,7 +3,7 @@
  * Never logs or exposes secret values such as GEMINI_API_KEY.
  */
 
-const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
+const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
 const DEFAULT_PORT = 3000;
 const DEFAULT_RATE_LIMIT_PER_MIN = 10;
 

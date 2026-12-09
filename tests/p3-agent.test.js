@@ -687,3 +687,70 @@ test('Parallel search_topic calls preserve deterministic step order and strip in
     assert.equal('_stepLog' in part.functionResponse.response, false);
   }
 });
+
+test('gemini-3.8-flash sets low thinkingLevel and attaches sanitized operation diagnostics on upstream errors', async () => {
+  const secretKey = 'AIzaSyFakeSecretNeverLog1234567890';
+  let capturedTurnReq = null;
+  let capturedSearchReq = null;
+
+  const okClient = createGeminiClient(
+    { geminiApiKey: secretKey, geminiModel: 'gemini-3.8-flash' },
+    {
+      sdkClient: {
+        models: {
+          async generateContent(req) {
+            if (req.config?.tools?.[0]?.googleSearch) {
+              capturedSearchReq = req;
+            } else {
+              capturedTurnReq = req;
+            }
+            return { text: 'ok' };
+          },
+        },
+      },
+    }
+  );
+
+  await okClient.generateAgentTurn({
+    systemInstruction: 'sys',
+    contents: [],
+    functionDeclarations: [{ name: 'export_ics' }],
+  });
+  await okClient.generateGroundedSearch({ prompt: 'search' });
+
+  assert.equal(capturedTurnReq.model, 'gemini-3.8-flash');
+  assert.deepEqual(capturedTurnReq.config.thinkingConfig, { thinkingLevel: 'LOW' });
+  assert.deepEqual(capturedSearchReq.config.thinkingConfig, { thinkingLevel: 'LOW' });
+
+  const errClient = createGeminiClient(
+    { geminiApiKey: secretKey, geminiModel: 'gemini-3.8-flash' },
+    {
+      sdkClient: {
+        models: {
+          async generateContent() {
+            const err = new Error(`Model call failed with key=${secretKey} and token AQ.Ab8RN6secretToken12345`);
+            err.status = 404;
+            throw err;
+          },
+        },
+      },
+    }
+  );
+
+  await assert.rejects(
+    () =>
+      errClient.generateAgentTurn({
+        systemInstruction: 'sys',
+        contents: [],
+        functionDeclarations: [{ name: 'export_ics' }],
+      }),
+    (err) =>
+      err instanceof GeminiUpstreamError &&
+      err.status === 404 &&
+      err.operation === 'generateAgentTurn' &&
+      err.model === 'gemini-3.8-flash' &&
+      !err.upstreamMessage.includes(secretKey) &&
+      !err.upstreamMessage.includes('AQ.Ab8RN6secretToken12345') &&
+      err.upstreamMessage.includes('[REDACTED]')
+  );
+});

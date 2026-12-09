@@ -496,3 +496,59 @@ test('PERF-5: 10 concurrent POST /api/plan requests do not mix Session state', a
     await close();
   }
 });
+
+test('POST /api/plan emits sanitized upstream error diagnostics without leaking secrets', async () => {
+  const errorLogs = [];
+  const app = createApp(
+    loadConfig({ GEMINI_API_KEY: SECRET_KEY, GEMINI_MODEL: 'gemini-3.8-flash' }),
+    {
+      getTodayUtc: () => TODAY,
+      onRequestLog: () => {},
+      onErrorLog: (event, meta) => errorLogs.push({ event, meta }),
+      geminiClient: {
+        async generateAgentTurn() {
+          throw new GeminiUpstreamError('Upstream AI request failed.', {
+            code: 'UPSTREAM_ERROR',
+            status: 404,
+            isTimeout: false,
+            operation: 'generateAgentTurn',
+            model: 'gemini-3.8-flash',
+            upstreamMessage: `models/gemini-3.8-flash not found for ${SECRET_KEY}`,
+          });
+        },
+        async generateGroundedSearch() {
+          throw new Error('unused');
+        },
+      },
+    }
+  );
+  const { baseUrl, close } = await startEphemeralServer(app);
+  try {
+    const res = await fetch(`${baseUrl}/api/plan`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        topic: 'Algorithms',
+        examDate: addUtcDays(TODAY, 5),
+        hoursPerDay: 2,
+      }),
+    });
+    assert.equal(res.status, 502);
+    const body = await res.json();
+    assert.equal(body.error.code, 'UPSTREAM_ERROR');
+
+    assert.equal(errorLogs.length, 1);
+    const log = errorLogs[0];
+    assert.equal(log.event, 'gemini_upstream_error');
+    assert.ok(typeof log.meta.requestId === 'string' && log.meta.requestId.length > 0);
+    assert.equal(log.meta.requestPath, '/api/plan');
+    assert.equal(log.meta.requestMethod, 'POST');
+    assert.equal(log.meta.operation, 'generateAgentTurn');
+    assert.equal(log.meta.upstreamStatus, 404);
+    assert.equal(log.meta.model, 'gemini-3.8-flash');
+    assert.equal(String(log.meta.message).includes(SECRET_KEY), false);
+    assert.match(String(log.meta.message), /\[REDACTED\]/);
+  } finally {
+    await close();
+  }
+});
