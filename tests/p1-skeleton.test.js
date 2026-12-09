@@ -37,7 +37,7 @@ test('P1: loadConfig applies defaults and overrides cleanly', () => {
   const defaults = loadConfig({});
   assert.equal(defaults.hasApiKey, false);
   assert.equal(defaults.geminiApiKey, '');
-  assert.equal(defaults.geminiModel, 'gemini-3.8-flash');
+  assert.equal(defaults.geminiModel, 'gemini-3.6-flash');
   assert.equal(defaults.port, 3000);
   assert.equal(defaults.rateLimitPerMin, 10);
   assert.equal(defaults.isVercel, false);
