@@ -2,7 +2,7 @@
 
 **Study Sprint Agent** is a single-page web application that turns an exam goal—a topic, an exam date, and daily available study hours—into a researched, day-by-day study plan and a downloadable `.ics` calendar file.
 
-Built for **PromptWars × Rungta University — Challenge 1: Autonomous Systems ("Build an AI Agent That Gets Things Done")**.
+Built with **Google Antigravity** for **PromptWars × Rungta University — Challenge 1: Autonomous Systems ("Build an AI Agent That Gets Things Done")**.
 
 ---
 
@@ -118,7 +118,7 @@ Study Sprint Agent demonstrates genuine autonomous agent execution rather than a
    npm install
    ```
 
-2. **Create a local `.env` file** from `.env.example` (do not commit `.env`):
+2. **Create a local `.env` file** from `.env.example` (do not commit `.env`) and set your `GEMINI_API_KEY`:
    ```bash
    cp .env.example .env
    ```
@@ -143,6 +143,11 @@ Study Sprint Agent demonstrates genuine autonomous agent execution rather than a
    All 38 automated tests (`T01`–`T11` plus concurrency, edge-case, and frontend verification tests) run offline without a `GEMINI_API_KEY` or external network access.
 
 6. **Run the local server:**
+   `src/server.js` reads environment variables from `process.env` directly (without a `dotenv` dependency), so either load `.env` with Node (`>=20.6`):
+   ```bash
+   node --env-file=.env src/server.js
+   ```
+   or export `GEMINI_API_KEY` in your shell and run:
    ```bash
    npm start
    ```
